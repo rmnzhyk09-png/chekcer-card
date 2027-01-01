@@ -1,5 +1,17 @@
 """Telegram-бот для сортировки клиентских данных по банкам и поставщикам услуг.
 
+Функция is_citi_row() определяет поставщиков данных по ключевым словам:
+- CitiBank, CitiCard, Citibank, Citi, Citibank Customer, Citi Customer;
+- Experian, TransUnion, Equifax, Plaid (поставщики данных).
+
+Эти ключи используются для сортировки записей:
+1. Citi customers (CitiBank/CitiCard) идут первыми;
+2. затем Experian;
+3. затем TransUnion;
+4. затем Equifax;
+5. затем Plaid, Chase, Amex;
+6. остальные записи — в конце.
+
 Бот принимает CSV, TXT/TSV или XLSX-файл (до 20 МБ), автоматически:
 - делит строки на две группы — с упоминанием Citibank/Citi и без него;
 - присылает пользователю два CSV-файла с исходными колонками;
@@ -40,6 +52,9 @@ from telegram.ext import (
     filters,
 )
 
+from is_citi_row import is_citi_row
+from sort_citi_data import PROVIDER_PATTERNS, sort_citi_data
+
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     level=logging.INFO,
@@ -55,51 +70,23 @@ SUPPORTED_EXTENSIONS = {".csv", ".txt", ".tsv", ".xlsx"}
 NUMERIC_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
 ALPHA_RE = re.compile(r"[A-Za-zА-Яа-яЁё]")
 
-# Эмитенты и поставщики услуг. Границы слова не дают ложных срабатываний
-# вроде "municipal" / "recital" / "citicorp".
+# Эмитенты и поставщики услуг. Шаблоны общие с sort_citi_data.py.
+# Границы слова не дают ложных срабатываний вроде "municipal" / "recital" / "citicorp".
+_PROVIDER_DISPLAY_ORDER: list[tuple[str, str]] = [
+    ("citi", "Citi / Citibank"),
+    ("chase", "Chase"),
+    ("amex", "Amex"),
+    ("experian", "Experian"),
+    ("transunion", "TransUnion"),
+    ("equifax", "Equifax"),
+    ("plaid", "Plaid"),
+]
 PROVIDER_SPECS: list[tuple[str, str, re.Pattern[str]]] = [
-    (
-        "citi",
-        "Citi / Citibank",
-        re.compile(r"(?<![A-Za-z0-9])citi(?:bank|group|cards?)?(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
-    (
-        "chase",
-        "Chase",
-        re.compile(
-            r"(?<![A-Za-z0-9])(?:chase|jpmorgan(?:\s*chase)?|jp\s*morgan(?:\s*chase)?)(?![A-Za-z0-9])",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "amex",
-        "Amex",
-        re.compile(r"(?<![A-Za-z0-9])(?:amex|american\s+express)(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
-    (
-        "experian",
-        "Experian",
-        re.compile(r"(?<![A-Za-z0-9])experian(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
-    (
-        "transunion",
-        "TransUnion",
-        re.compile(r"(?<![A-Za-z0-9])(?:transunion|trans\s+union)(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
-    (
-        "equifax",
-        "Equifax",
-        re.compile(r"(?<![A-Za-z0-9])equifax(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
-    (
-        "plaid",
-        "Plaid",
-        re.compile(r"(?<![A-Za-z0-9])plaid(?![A-Za-z0-9])", re.IGNORECASE),
-    ),
+    (key, display, PROVIDER_PATTERNS[key])
+    for key, display in _PROVIDER_DISPLAY_ORDER
 ]
 _PROVIDER_DISPLAY = {key: display for key, display, _ in PROVIDER_SPECS}
 _PROVIDER_PATTERNS = {key: pattern for key, _, pattern in PROVIDER_SPECS}
-_CITI_PATTERN = _PROVIDER_PATTERNS["citi"]
 
 EXPORT_ALIASES: dict[str, str] = {
     "1": "citi",
@@ -153,11 +140,6 @@ def detect_providers(row: Sequence[str]) -> list[str]:
     if not text:
         return []
     return [key for key, _, pattern in PROVIDER_SPECS if pattern.search(text)]
-
-
-def is_citi_row(row: Sequence[str]) -> bool:
-    """True, если хотя бы в одной ячейке строки есть Citibank/Citi."""
-    return any(_CITI_PATTERN.search(str(value)) for value in row if value)
 
 
 def row_matches_provider(row: Sequence[str], key: str) -> bool:
@@ -231,6 +213,10 @@ def split_records(rows: Sequence[Sequence[object]]) -> ParsedData:
         if len(row) < width:
             row = row + [""] * (width - len(row))
         normalized.append(row)
+
+    # Сортируем по поставщикам: Citi → Experian → TransUnion → Equifax →
+    # Plaid → Chase → Amex → остальные (внутри группы порядок сохраняется).
+    normalized = sort_citi_data(normalized)
 
     with_citi = [row for row in normalized if is_citi_row(row)]
     without_citi = [row for row in normalized if not is_citi_row(row)]

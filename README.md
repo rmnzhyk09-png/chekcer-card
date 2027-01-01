@@ -6,6 +6,15 @@
 упоминания эмитентов и поставщиков услуг: Citi/Citibank, Chase, Amex, Experian,
 TransUnion, Equifax, Plaid.
 
+Записи в результате сортируются по поставщикам: Citi/Citibank → Experian →
+TransUnion → Equifax → Plaid → Chase → Amex → остальные. Внутри одной группы
+порядок исходных строк сохраняется. Логика вынесена в модули:
+
+- `is_citi_row.py` — `is_citi_row(name, card_data)`: проверка Citi/Citibank
+  (CitiBank, CitiCard, Citibank, Citi, Citibank Customer, Citi Customer);
+- `sort_citi_data.py` — `sort_citi_data(records)`: стабильная сортировка строк,
+  словарей и других записей по приоритету поставщика.
+
 ## Команды
 
 - `/start`, `/help` — справка;

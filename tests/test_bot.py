@@ -12,6 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import is_citi_row as citi_helpers  # noqa: E402
+import sort_citi_data as sort_helpers  # noqa: E402
 import telegram_bot as bot  # noqa: E402
 
 
@@ -172,6 +174,71 @@ class TestParsing(unittest.TestCase):
         handlers = [h for group in app.handlers.values() for h in group]
         self.assertEqual(len(handlers), 9)
         self.assertIsNotNone(app.error_handlers)
+
+
+class TestSupplierModules(unittest.TestCase):
+    def test_is_citi_row_helper(self):
+        self.assertTrue(citi_helpers.is_citi_row("John Doe", "Citibank Customer"))
+        self.assertTrue(citi_helpers.is_citi_row("John Doe", {"name": "Citibank Customer"}))
+        self.assertTrue(citi_helpers.is_citi_row("CitiBank Customer", {}))
+        self.assertTrue(citi_helpers.is_citi_row("CitiCustomer", {"name": "CitiCustomer"}))
+        self.assertTrue(citi_helpers.is_citi_row(["CitiCard", "123"]))
+        self.assertFalse(citi_helpers.is_citi_row("Test Customer", {"name": "Test Customer"}))
+        self.assertFalse(citi_helpers.is_citi_row("John Doe", {}))
+        self.assertFalse(citi_helpers.is_citi_row(None, None))
+        self.assertFalse(citi_helpers.is_citi_row("municipal", "citizenship"))
+
+    def test_sort_citi_data_priority(self):
+        records = [
+            ["Other", "1"],
+            ["Plaid", "2"],
+            ["Equifax", "3"],
+            ["TransUnion", "4"],
+            ["Experian", "5"],
+            ["Citibank", "6"],
+            ["Chase", "7"],
+            ["Amex", "8"],
+            ["Other", "9"],
+        ]
+        ordered = sort_helpers.sort_citi_data(records)
+        self.assertEqual(
+            [row[0] for row in ordered],
+            ["Citibank", "Experian", "TransUnion", "Equifax", "Plaid", "Chase", "Amex", "Other", "Other"],
+        )
+        # Стабильность внутри группы «остальные».
+        self.assertEqual([row[1] for row in ordered if row[0] == "Other"], ["1", "9"])
+
+    def test_sort_citi_data_accepts_dict_records(self):
+        records = [
+            {"name": "No bank", "card_data": {"name": "none"}},
+            {"name": "Alice", "card_data": {"name": "Equifax"}},
+            {"name": "Bob", "card_data": {"name": "Citibank Customer"}},
+            {"name": "Carol", "card_data": {"name": "Experian"}},
+        ]
+        ordered = sort_helpers.sort_citi_data(records)
+        self.assertEqual([item["name"] for item in ordered], ["Bob", "Carol", "Alice", "No bank"])
+
+    def test_bot_exports_supplier_helpers(self):
+        self.assertIs(bot.is_citi_row, citi_helpers.is_citi_row)
+        self.assertIs(bot.sort_citi_data, sort_helpers.sort_citi_data)
+
+    def test_parsed_rows_sorted_by_supplier(self):
+        source = (
+            "Name,Supplier\n"
+            "No Supplier,None\n"
+            "Plaid User,Plaid\n"
+            "Equifax User,Equifax\n"
+            "TransUnion User,TransUnion\n"
+            "Experian User,Experian\n"
+            "Citi User,Citibank\n"
+        )
+        parsed = bot.parse_file("suppliers.csv", source.encode("utf-8"))
+        self.assertEqual(
+            [row[1] for row in parsed.without_citi],
+            ["Experian", "TransUnion", "Equifax", "Plaid", "None"],
+        )
+        self.assertEqual([row[1] for row in parsed.with_citi], ["Citibank"])
+        self.assertEqual([row[1] for row in parsed.rows][0], "Citibank")
 
 
 class _FakeFile:
