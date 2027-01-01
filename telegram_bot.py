@@ -41,6 +41,10 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger("citibank_bot")
+# httpx на уровне INFO логирует полный URL запроса, включая токен бота.
+# Скрываем эти логи, чтобы токен не попадал в лог Render.
+for _noisy_logger in ("httpx", "httpcore"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 
 MAX_FILE_BYTES = 20 * 1024 * 1024  # ограничение Bot API на скачивание файла
 SUPPORTED_EXTENSIONS = {".csv", ".txt", ".tsv", ".xlsx"}
