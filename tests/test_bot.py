@@ -1,9 +1,12 @@
-"""Тесты парсинга, фильтрации и сборки Telegram-приложения."""
+"""Тесты парсинга, фильтрации, поставщиков и сборки Telegram-приложения."""
 from __future__ import annotations
 
 import csv
 import io
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,15 +40,53 @@ SOS_TXT = (
     "Final Customer,55555, anotherbank,12000,55555\n"
 )
 
+MULTI_CSV = (
+    "Name,Bank,Source\n"
+    "John,Citibank,Experian\n"
+    "Jane,Chase,TransUnion\n"
+    "Bob,AMEX,Experian\n"
+    "Alice,None,Plaid\n"
+)
+
 
 class TestParsing(unittest.TestCase):
     def test_is_citi_row(self):
         self.assertTrue(bot.is_citi_row(["John", "citibank"]))
         self.assertTrue(bot.is_citi_row(["Citi", "123"]))
         self.assertTrue(bot.is_citi_row(["CITIBANK"]))
+        self.assertTrue(bot.is_citi_row(["Citi Double Cash"]))
         self.assertFalse(bot.is_citi_row(["Chase", "123"]))
         self.assertFalse(bot.is_citi_row(["citicorp"]))
         self.assertFalse(bot.is_citi_row(["mycitibank"]))
+
+    def test_detect_providers(self):
+        self.assertEqual(bot.detect_providers(["John", "Citibank", "Experian"]), ["citi", "experian"])
+        self.assertEqual(
+            bot.detect_providers(["Jane", "JPMorgan Chase", "TransUnion"]),
+            ["chase", "transunion"],
+        )
+        self.assertEqual(bot.detect_providers(["Bob", "AMEX", "Equifax", "Plaid"]), ["amex", "equifax", "plaid"])
+        self.assertEqual(bot.detect_providers(["Alice", "None"]), [])
+        # Границы слова: не ловим municipal / citizenship / citicorp.
+        self.assertEqual(bot.detect_providers(["municipal", "citizenship"]), [])
+
+    def test_count_providers(self):
+        parsed = bot.parse_file("multi.csv", MULTI_CSV.encode("utf-8"))
+        counts = bot.count_providers(parsed)
+        self.assertEqual(counts["citi"], 1)
+        self.assertEqual(counts["chase"], 1)
+        self.assertEqual(counts["amex"], 1)
+        self.assertEqual(counts["experian"], 2)
+        self.assertEqual(counts["transunion"], 1)
+        self.assertEqual(counts["equifax"], 0)
+        self.assertEqual(counts["plaid"], 1)
+
+    def test_resolve_provider_key(self):
+        self.assertEqual(bot.resolve_provider_key("1"), "citi")
+        self.assertEqual(bot.resolve_provider_key("Citibank"), "citi")
+        self.assertEqual(bot.resolve_provider_key("4"), "experian")
+        self.assertEqual(bot.resolve_provider_key("trans union"), "transunion")
+        self.assertIsNone(bot.resolve_provider_key("unknown"))
 
     def test_csv_with_preamble_and_duplicate_column(self):
         parsed = bot.parse_file("Citi_Card_Screening.csv", SAMPLE_CSV.encode("utf-8"))
@@ -124,11 +165,12 @@ class TestParsing(unittest.TestCase):
         citi, other = bot.result_filenames("../../Citi; DROP TABLE.csv")
         self.assertEqual(citi, "Citi_DROP_TABLE_citi.csv")
         self.assertEqual(other, "Citi_DROP_TABLE_without_citi.csv")
+        self.assertEqual(bot.export_filename("../../Citi; DROP TABLE.csv", "citi"), "Citi_DROP_TABLE_citi.csv")
 
     def test_build_application_registers_handlers(self):
         app = bot.build_application("123456:TEST_TOKEN_FOR_UNIT_TEST")
         handlers = [h for group in app.handlers.values() for h in group]
-        self.assertEqual(len(handlers), 6)
+        self.assertEqual(len(handlers), 9)
         self.assertIsNotNone(app.error_handlers)
 
 
@@ -157,12 +199,15 @@ class _FakeStatusMessage:
 
 
 class _FakeMessage:
-    def __init__(self, document_name: str, document_data: bytes):
-        self.document = type("Doc", (), {
-            "file_name": document_name,
-            "file_size": len(document_data),
-            "file_id": "file-id",
-        })()
+    def __init__(self, document_name: str = "", document_data: bytes = b""):
+        if document_name:
+            self.document = type("Doc", (), {
+                "file_name": document_name,
+                "file_size": len(document_data),
+                "file_id": "file-id",
+            })()
+        else:
+            self.document = None
         self.replies: list[str] = []
         self.documents: list[tuple[str, str]] = []
         self.status_message = _FakeStatusMessage()
@@ -178,11 +223,31 @@ class _FakeMessage:
         return self.status_message
 
 
+def _make_update(message: _FakeMessage, chat_id: int | None = None) -> object:
+    attrs: dict[str, object] = {"effective_message": message}
+    if chat_id is not None:
+        attrs["effective_chat"] = type("Chat", (), {"id": chat_id})()
+    return type("Update", (), attrs)()
+
+
 class TestDocumentHandler(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.state_dir = tempfile.mkdtemp(prefix="citibank_test_state_")
+        self._old_state_dir = os.environ.get("BOT_STATE_DIR")
+        os.environ["BOT_STATE_DIR"] = self.state_dir
+
+    def tearDown(self):
+        if self._old_state_dir is None:
+            os.environ.pop("BOT_STATE_DIR", None)
+        else:
+            os.environ["BOT_STATE_DIR"] = self._old_state_dir
+        shutil.rmtree(self.state_dir, ignore_errors=True)
+
     async def test_document_is_processed_automatically(self):
-        message = _FakeMessage("clients.csv", SAMPLE_CSV.encode("utf-8"))
-        update = type("Update", (), {"effective_message": message})()
-        context = type("Context", (), {"bot": _FakeBot(SAMPLE_CSV.encode("utf-8"))})()
+        data = SAMPLE_CSV.encode("utf-8")
+        message = _FakeMessage("clients.csv", data)
+        update = _make_update(message)
+        context = type("Context", (), {"bot": _FakeBot(data)})()
         await bot.document_message(update, context)
         self.assertEqual(len(message.documents), 2)
         names = [name for name, _ in message.documents]
@@ -193,14 +258,52 @@ class TestDocumentHandler(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(citi_rows), 6)
         self.assertEqual(len(other_rows), 1)
         self.assertIn("Всего строк: 5", message.status_message.edits[-1])
+        self.assertIn("Citi / Citibank: 5", message.status_message.edits[-1])
 
     async def test_bad_extension_is_rejected(self):
-        message = _FakeMessage("photo.png", b"not a table")
-        update = type("Update", (), {"effective_message": message})()
-        context = type("Context", (), {"bot": _FakeBot(b"not a table")})()
+        data = b"not a table"
+        message = _FakeMessage("photo.png", data)
+        update = _make_update(message)
+        context = type("Context", (), {"bot": _FakeBot(data)})()
         await bot.document_message(update, context)
         self.assertEqual(message.documents, [])
         self.assertIn("Поддерживаются CSV", message.replies[0])
+
+    async def test_summary_and_export_after_upload(self):
+        data = MULTI_CSV.encode("utf-8")
+        message = _FakeMessage("clients.csv", data)
+        update = _make_update(message, chat_id=555)
+        context = type("Context", (), {"bot": _FakeBot(data)})()
+        await bot.document_message(update, context)
+
+        summary_message = _FakeMessage()
+        await bot.summary_command(_make_update(summary_message, chat_id=555), context)
+        self.assertIn("Всего строк: 4", summary_message.replies[-1])
+        self.assertIn("Experian: 2", summary_message.replies[-1])
+        self.assertIn("Citi / Citibank: 1", summary_message.replies[-1])
+
+        export_message = _FakeMessage()
+        export_context = type("Context", (), {"args": ["4"], "bot": _FakeBot(data)})()
+        await bot.export_command(_make_update(export_message, chat_id=555), export_context)
+        self.assertEqual(len(export_message.documents), 1)
+        name, content = export_message.documents[0]
+        self.assertEqual(name, "clients_experian.csv")
+        rows = list(csv.reader(io.StringIO(content)))
+        self.assertEqual(rows[0], ["Name", "Bank", "Source"])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[1][0], "John")
+        self.assertEqual(rows[2][0], "Bob")
+
+    async def test_summary_without_upload(self):
+        message = _FakeMessage()
+        context = type("Context", (), {})()
+        await bot.summary_command(_make_update(message, chat_id=999), context)
+        self.assertIn("Пока нет статистики", message.replies[-1])
+
+        export_message = _FakeMessage()
+        export_context = type("Context", (), {"args": ["citi"]})()
+        await bot.export_command(_make_update(export_message, chat_id=999), export_context)
+        self.assertIn("Сначала отправьте", export_message.replies[-1])
 
 
 if __name__ == "__main__":
