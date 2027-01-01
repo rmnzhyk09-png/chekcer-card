@@ -39,6 +39,13 @@ python -m unittest discover -s tests -v
 - Репозиторий: https://github.com/rmnzhyk09-png/chekcer-card
 
 Для бесплатного плана Render сервис засыпает после ~15 минут без входящих
-HTTP-запросов. Workflow `.github/workflows/keepalive.yml` каждые 5 минут
-пингует `/health`, чтобы сервис не засыпал (GitHub Actions может задерживать
-cron-запуски; для гарантированной работы 24/7 нужен план Starter).
+HTTP-запросов. Workflow `.github/workflows/keepalive.yml` держит его awake:
+
+- job `keepalive` работает ~5 ч 40 мин и каждые 4 минуты пингует `/health`;
+- по завершении он запускает следующего keeper через GitHub API
+  (`KEEPALIVE_PAT` в secrets репозитория), а cron `*/5 * * * *` и
+  `concurrency` служат резервом и не дают запуститься двум keeper'ам сразу.
+
+Это расходует ~730 из 750 бесплатных instance-часов Render в месяц, поэтому
+держать так можно только один сервис. Для 100% гарантии без GitHub Actions
+нужен платный план Render Starter.
