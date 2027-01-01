@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Секреты и локальные настройки
+.env
+.env.*
+
+# Пользовательские данные и результаты обработки
+*.csv
+*.xlsx
+*.xls
+sos1.txt
+test_customer_data.txt
+uploads/
+data/
+
+# Логи и системные файлы
+*.log
+.DS_Store
+Thumbs.db
